@@ -4,18 +4,24 @@ const crypto = require("crypto");
 
 const app = express();
 
-app.use(express.json({ limit: "100kb" }));
-
 const PORT = process.env.PORT || 3000;
 const AUTH_KEY = process.env.GIGACHAT_AUTH_KEY;
 const SCOPE = process.env.GIGACHAT_SCOPE || "GIGACHAT_API_PERS";
 const MODEL = process.env.GIGACHAT_MODEL || "GigaChat-2";
 
-let accessToken = null;
-let tokenExpiresAt = 0;
+app.use(express.json({ limit: "100kb" }));
 
+// Логирование запросов и CORS
 app.use((req, res, next) => {
   const origin = req.headers.origin;
+
+  console.log(
+    "REQUEST:",
+    req.method,
+    req.path,
+    origin || "no-origin"
+  );
+
   const allowed = (process.env.ALLOWED_ORIGINS || "")
     .split(",")
     .map(x => x.trim())
@@ -36,6 +42,10 @@ app.use((req, res, next) => {
   next();
 });
 
+let accessToken = null;
+let tokenExpiresAt = 0;
+
+// Получение токена GigaChat
 async function getAccessToken() {
   if (accessToken && Date.now() < tokenExpiresAt) {
     return accessToken;
@@ -50,8 +60,8 @@ async function getAccessToken() {
     {
       method: "POST",
       headers: {
-        "Authorization": `Basic ${AUTH_KEY}`,
-        "RqUID": crypto.randomUUID(),
+        Authorization: `Basic ${AUTH_KEY}`,
+        RqUID: crypto.randomUUID(),
         "Content-Type": "application/x-www-form-urlencoded"
       },
       body: new URLSearchParams({ scope: SCOPE })
@@ -59,6 +69,7 @@ async function getAccessToken() {
   );
 
   if (!response.ok) {
+    console.error("GigaChat OAuth error:", response.status);
     throw new Error(`GigaChat authorization failed: ${response.status}`);
   }
 
@@ -67,20 +78,31 @@ async function getAccessToken() {
   accessToken = data.access_token;
   tokenExpiresAt = Date.now() + 25 * 60 * 1000;
 
+  console.log("GigaChat authorization successful");
+
   return accessToken;
 }
 
+// Проверка доступности сервера
 app.get("/", (req, res) => {
-  res.json({ status: "ok", service: "GigaChat API" });
+  res.json({
+    status: "ok",
+    service: "GigaChat API"
+  });
 });
 
+// Чат с GigaChat
 app.post("/api/chat", async (req, res) => {
   try {
     const message = String(req.body.message || "").trim();
 
     if (!message) {
-      return res.status(400).json({ error: "Message is required" });
+      return res.status(400).json({
+        error: "Message is required"
+      });
     }
+
+    console.log("CHAT MESSAGE RECEIVED");
 
     const history = Array.isArray(req.body.history)
       ? req.body.history
@@ -100,7 +122,10 @@ app.post("/api/chat", async (req, res) => {
       history[history.length - 1].role !== "user" ||
       history[history.length - 1].content !== message
     ) {
-      history.push({ role: "user", content: message });
+      history.push({
+        role: "user",
+        content: message
+      });
     }
 
     const token = await getAccessToken();
@@ -110,7 +135,7 @@ app.post("/api/chat", async (req, res) => {
       {
         method: "POST",
         headers: {
-          "Authorization": `Bearer ${token}`,
+          Authorization: `Bearer ${token}`,
           "Content-Type": "application/json"
         },
         body: JSON.stringify({
@@ -123,25 +148,37 @@ app.post("/api/chat", async (req, res) => {
     );
 
     if (!response.ok) {
-      const details = await response.text();
-      console.error("GigaChat API error:", response.status, details.slice(0, 500));
-      return res.status(502).json({ error: "GigaChat request failed" });
+      console.error("GigaChat API error:", response.status);
+      return res.status(502).json({
+        error: "GigaChat request failed"
+      });
     }
 
     const data = await response.json();
     const answer = data.choices?.[0]?.message?.content;
 
     if (!answer) {
-      return res.status(502).json({ error: "Empty GigaChat response" });
+      console.error("Empty GigaChat response");
+
+      return res.status(502).json({
+        error: "Empty GigaChat response"
+      });
     }
 
-    res.json({ answer });
+    console.log("GigaChat response successful");
+
+    return res.json({ answer });
+
   } catch (error) {
     console.error("Chat error:", error.message);
-    res.status(500).json({ error: "Internal server error" });
+
+    return res.status(500).json({
+      error: "Internal server error"
+    });
   }
 });
 
+// Запуск сервера
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`GigaChat API listening on port ${PORT}`);
 });
